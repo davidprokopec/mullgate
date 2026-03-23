@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <title>Mullvad Switcher</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+    <div id="app">
+        <div id="status-card" class="card">
+            <div class="status-header">
+                <span id="status-dot" class="dot"></span>
+                <span id="status-label">Loading...</span>
+            </div>
+            <div id="status-city" class="status-city">--</div>
+            <div id="status-country" class="status-country">--</div>
+            <div id="status-hostname" class="status-hostname">--</div>
+        </div>
+
+        <div id="search-wrap" class="search-wrap">
+            <input type="text" id="search" placeholder="Search countries or cities..." autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+        </div>
+
+        <div id="relay-list"></div>
+    </div>
+
+    <div id="overlay" class="overlay hidden">
+        <div class="overlay-content">
+            <div class="spinner"></div>
+            <div id="overlay-text">Switching...</div>
+        </div>
+    </div>
+
+    <script src="/static/app.js"></script>
+</body>
+</html>
