@@ -16,6 +16,9 @@ fi
 if [ -n "$TS_HOSTNAME" ]; then
     args+=(--hostname "$TS_HOSTNAME")
 fi
+if [ -n "$TS_LOGINSERVER" ]; then
+    args+=(--login-server "$TS_LOGINSERVER")
+fi
 
 tailscale up "${args[@]}"
 

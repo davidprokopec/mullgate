@@ -126,6 +126,7 @@ From the UI you can:
 |---|---|---|
 | `TS_AUTHKEY` | _(empty)_ | Tailscale auth key for headless setup |
 | `TS_HOSTNAME` | _(empty)_ | Tailscale machine hostname |
+| `TS_LOGINSERVER` | _(empty)_ | Custom coordination server URL (e.g. a [Headscale](https://github.com/juanfont/headscale) instance) |
 
 ## Architecture
 
