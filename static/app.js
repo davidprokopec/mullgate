@@ -1,211 +1,298 @@
 (() => {
-    "use strict";
+  "use strict";
 
-    let currentHostname = "";
-    let relayData = [];
+  const $ = (selector) => document.querySelector(selector);
+  const favoriteStorageKey = "mullgate-favorites";
+  let currentHostname = "";
+  let relayData = [];
+  let onlyFavorites = false;
+  let switching = false;
+  let expandedCountries = new Set();
+  let favorites = new Set();
 
-    const $ = (sel) => document.querySelector(sel);
-    const $$ = (sel) => document.querySelectorAll(sel);
+  try {
+    favorites = new Set(JSON.parse(localStorage.getItem(favoriteStorageKey) || "[]"));
+  } catch {
+    favorites = new Set();
+  }
 
-    // Fetch current status
-    async function loadStatus() {
-        try {
-            const resp = await fetch("/api/status");
-            const data = await resp.json();
-
-            const dot = $("#status-dot");
-            const label = $("#status-label");
-            const city = $("#status-city");
-            const country = $("#status-country");
-            const hostname = $("#status-hostname");
-
-            currentHostname = data.hostname || "";
-
-            if (data.connected) {
-                dot.classList.add("connected");
-                label.textContent = "Connected";
-            } else {
-                dot.classList.remove("connected");
-                label.textContent = "Disconnected";
-            }
-
-            city.textContent = data.city || "Unknown";
-            country.textContent = data.country || "Unknown";
-            hostname.textContent = data.hostname || "unknown";
-
-            // Update active state in relay list if already rendered
-            updateActiveCity();
-        } catch (e) {
-            console.error("Failed to load status:", e);
-            $("#status-label").textContent = "Error";
-        }
+  function formatBytes(value) {
+    if (!Number.isFinite(Number(value))) return "—";
+    let bytes = Number(value);
+    let unit = 0;
+    const units = ["B", "KB", "MB", "GB", "TB"];
+    while (bytes >= 1000 && unit < units.length - 1) {
+      bytes /= 1000;
+      unit++;
     }
+    return `${bytes.toFixed(unit ? 1 : 0)} ${units[unit]}`;
+  }
 
-    // Fetch relay list
-    async function loadRelays() {
-        try {
-            const resp = await fetch("/api/relays");
-            relayData = await resp.json();
-            renderRelays(relayData);
-        } catch (e) {
-            console.error("Failed to load relays:", e);
-            $("#relay-list").innerHTML = '<div class="card">Failed to load relay list</div>';
-        }
+  async function requestJSON(url, options) {
+    const response = await fetch(url, options);
+    let data;
+    try {
+      data = await response.json();
+    } catch {
+      throw new Error(`Request failed (${response.status})`);
     }
+    if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`);
+    return data;
+  }
 
-    function renderRelays(countries) {
-        const container = $("#relay-list");
-        container.innerHTML = "";
-
-        for (const country of countries) {
-            const details = document.createElement("details");
-            details.className = "country-section";
-            details.dataset.country = country.name.toLowerCase();
-
-            const summary = document.createElement("summary");
-            const nameSpan = document.createElement("span");
-            nameSpan.innerHTML = `${countryFlag(country.code)} ${country.name}<span class="country-count">${country.cities.length}</span>`;
-            summary.appendChild(nameSpan);
-            details.appendChild(summary);
-
-            const cityList = document.createElement("div");
-            cityList.className = "city-list";
-
-            for (const city of country.cities) {
-                const btn = document.createElement("button");
-                btn.className = "city-btn";
-                btn.dataset.hostname = city.relay.hostname;
-                btn.dataset.city = city.name.toLowerCase();
-                btn.dataset.cityDisplay = city.name;
-                btn.dataset.countryDisplay = country.name;
-
-                const left = document.createElement("span");
-                left.textContent = city.name;
-
-                const right = document.createElement("span");
-                right.className = "relay-name";
-                right.textContent = city.relay.hostname;
-
-                btn.appendChild(left);
-                btn.appendChild(right);
-
-                btn.addEventListener("click", () => onCityClick(btn));
-                cityList.appendChild(btn);
-
-                // Auto-expand country with active relay
-                if (city.relay.hostname === currentHostname) {
-                    btn.classList.add("active");
-                    details.open = true;
-                }
-            }
-
-            details.appendChild(cityList);
-            container.appendChild(details);
-        }
+  async function loadStatus() {
+    try {
+      const data = await requestJSON("/api/status");
+      currentHostname = data.hostname || "";
+      $("#status-dot").classList.toggle("connected", !!data.connected);
+      $("#connection-title").textContent = data.connected ? "Connected" : "Disconnected";
+      $("#status-city").textContent = data.city || (data.connected ? "Route active" : "No active route");
+      $("#status-country").textContent = data.country || "";
+      $("#public-ip").textContent = data.public_ip || "IP unavailable";
+      $("#status-hostname").textContent = data.hostname || "—";
+      $("#rx-total").textContent = formatBytes(data.rx_bytes);
+      $("#tx-total").textContent = formatBytes(data.tx_bytes);
+      updateActiveServer();
+      return true;
+    } catch (error) {
+      currentHostname = "";
+      $("#status-dot").classList.remove("connected");
+      $("#connection-title").textContent = "Status unavailable";
+      $("#status-city").textContent = "—";
+      $("#status-country").textContent = "";
+      $("#public-ip").textContent = "IP unavailable";
+      $("#status-hostname").textContent = "—";
+      $("#rx-total").textContent = "—";
+      $("#tx-total").textContent = "—";
+      updateActiveServer();
+      announce(`Could not load connection status: ${error.message}`);
+      return false;
     }
+  }
 
-    function updateActiveCity() {
-        $$(".city-btn").forEach((btn) => {
-            if (btn.dataset.hostname === currentHostname) {
-                btn.classList.add("active");
-                btn.closest("details").open = true;
-            } else {
-                btn.classList.remove("active");
-            }
+  async function loadRelays() {
+    try {
+      relayData = await requestJSON("/api/relays");
+      renderRelays();
+    } catch (error) {
+      $("#relay-list").replaceChildren();
+      $("#empty-state").hidden = false;
+      $("#empty-state").textContent = `Could not load locations: ${error.message}`;
+    }
+  }
+
+  function relayEntries() {
+    const entries = [];
+    relayData.forEach((country) => {
+      (country.cities || []).forEach((city) => {
+        const relays = city.relays || (city.relay ? [city.relay] : []);
+        relays.forEach((relay) => entries.push({ country, city, relay }));
+      });
+    });
+    return entries;
+  }
+
+  function renderRelays() {
+    const root = $("#relay-list");
+    const query = $("#search").value.trim().toLowerCase();
+    const groups = new Map();
+    root.replaceChildren();
+
+    relayEntries().forEach(({ country, city, relay }) => {
+      const hostname = relay.hostname || "";
+      if (onlyFavorites && !favorites.has(hostname)) return;
+      if (query && ![country.name, city.name, hostname].some((value) => (value || "").toLowerCase().includes(query))) return;
+      if (!groups.has(country.name)) groups.set(country.name, { country, cities: new Map() });
+      const cities = groups.get(country.name).cities;
+      if (!cities.has(city.name)) cities.set(city.name, []);
+      cities.get(city.name).push(relay);
+    });
+
+    let count = 0;
+    groups.forEach(({ country, cities }) => {
+      const section = document.createElement("details");
+      section.className = "country-section";
+      section.dataset.country = country.name;
+      const cityRelays = [...cities.values()];
+      section.open = !!query || expandedCountries.has(country.name) ||
+        cityRelays.some((relays) => relays.some((relay) => relay.hostname === currentHostname));
+
+      const summary = document.createElement("summary");
+      const title = document.createElement("span");
+      title.textContent = `${countryFlag(country.code)}  ${country.name}`;
+      const total = cityRelays.reduce((sum, relays) => sum + relays.length, 0);
+      const totalLabel = document.createElement("span");
+      totalLabel.className = "country-count";
+      totalLabel.textContent = `${total}`;
+      summary.append(title, totalLabel);
+      section.append(summary);
+
+      cities.forEach((relays, cityName) => {
+        const cityHeading = document.createElement("div");
+        cityHeading.className = "city-heading";
+        cityHeading.textContent = cityName;
+        section.append(cityHeading);
+
+        relays.forEach((relay) => {
+          const hostname = relay.hostname || "";
+          const row = document.createElement("div");
+          row.className = "server-row";
+          const server = document.createElement("button");
+          server.type = "button";
+          server.className = "server";
+          server.dataset.hostname = hostname;
+          const info = document.createElement("span");
+          info.className = "server-info";
+          const name = document.createElement("strong");
+          name.textContent = hostname || "Unknown server";
+          const label = document.createElement("small");
+          label.textContent = hostname === currentHostname ? "CURRENT" : "";
+          info.append(name, label);
+          server.append(info);
+          server.addEventListener("click", () => switchTo(hostname, cityName, country.name));
+
+          const favorite = document.createElement("button");
+          favorite.type = "button";
+          favorite.className = "favorite";
+          favorite.setAttribute("aria-label", favorites.has(hostname)
+            ? `Remove ${hostname} from favorites`
+            : `Add ${hostname} to favorites`);
+          favorite.setAttribute("aria-pressed", favorites.has(hostname));
+          favorite.textContent = favorites.has(hostname) ? "★" : "☆";
+          favorite.addEventListener("click", (event) => {
+            event.stopPropagation();
+            expandedCountries = new Set(
+              [...document.querySelectorAll(".country-section[open]")].map((item) => item.dataset.country),
+            );
+            if (favorites.has(hostname)) favorites.delete(hostname);
+            else favorites.add(hostname);
+            localStorage.setItem(favoriteStorageKey, JSON.stringify([...favorites]));
+            renderRelays();
+          });
+
+          row.append(server, favorite);
+          section.append(row);
+          count++;
         });
-    }
+      });
+      root.append(section);
+    });
 
-    async function onCityClick(btn) {
-        const hostname = btn.dataset.hostname;
-        const cityName = btn.dataset.cityDisplay;
-        const countryName = btn.dataset.countryDisplay;
+    $("#route-count").textContent = `${count} ${count === 1 ? "server" : "servers"}`;
+    $("#favorite-count").textContent = favorites.size;
+    $("#empty-state").hidden = count !== 0;
+    updateActiveServer();
+  }
 
-        if (hostname === currentHostname) return;
+  function updateActiveServer() {
+    document.querySelectorAll(".server").forEach((server) => {
+      const active = server.dataset.hostname === currentHostname;
+      server.classList.toggle("active", active);
+      server.querySelector("small").textContent = active ? "CURRENT" : "";
+    });
+  }
 
-        if (!confirm(`Switch to ${cityName}, ${countryName}?`)) return;
+  function confirmSwitch(city, country) {
+    const dialog = $("#confirm");
+    if (dialog.open) return Promise.resolve(false);
+    $("#confirm-title").textContent = `Switch to ${city}, ${country}?`;
+    dialog.returnValue = "";
+    return new Promise((resolve) => {
+      dialog.addEventListener("close", () => resolve(dialog.returnValue === "switch"), { once: true });
+      dialog.showModal();
+    });
+  }
 
-        showOverlay(`Switching to ${cityName}...`);
+  async function switchTo(hostname, city, country) {
+    if (!hostname || switching || hostname === currentHostname) return;
+    if (!await confirmSwitch(city, country) || switching) return;
 
-        try {
-            const resp = await fetch("/api/switch", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ hostname }),
-            });
+    switching = true;
+    $("#overlay").classList.remove("hidden");
+    $("#overlay-text").textContent = `Switching to ${city}…`;
+    try {
+      const result = await requestJSON("/api/switch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Mullgate": "1" },
+        body: JSON.stringify({ hostname }),
+      });
+      if (!result.success) {
+        throw new Error(`${result.rolled_back ? "Switch failed; previous route restored. " : ""}${result.error || "Could not switch route."}`);
+      }
 
-            const data = await resp.json();
-
-            if (data.success) {
-                showOverlay("Connected! Refreshing...");
-                // Wait a moment for services to stabilize, then refresh
-                setTimeout(async () => {
-                    await loadStatus();
-                    hideOverlay();
-                }, 2000);
-            } else {
-                hideOverlay();
-                const msg = data.rolled_back
-                    ? `Switch failed and was rolled back.\n${data.error}`
-                    : `Switch failed: ${data.error}`;
-                alert(msg);
-            }
-        } catch (e) {
-            hideOverlay();
-            alert("Network error during switch. Check connection.");
+      $("#overlay-text").textContent = "Confirming connection…";
+      let confirmed = false;
+      for (let attempt = 0; attempt < 4; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 900));
+        if (await loadStatus() && currentHostname === hostname) {
+          confirmed = true;
+          break;
         }
+      }
+      if (confirmed) {
+        announce(`Connected through ${city}, ${country}.`);
+      } else {
+        announce(`Switch requested, but ${city} is not yet confirmed. Check the current connection status.`);
+      }
+    } catch (error) {
+      announce(error.message || "Switch failed. Please try again.");
+    } finally {
+      switching = false;
+      $("#overlay").classList.add("hidden");
     }
+  }
 
-    // Search
-    function setupSearch() {
-        const input = $("#search");
-        input.addEventListener("input", () => {
-            const query = input.value.toLowerCase().trim();
+  function announce(message) {
+    const notice = $("#notice");
+    notice.textContent = message;
+    notice.classList.add("show");
+    clearTimeout(announce.timer);
+    announce.timer = setTimeout(() => notice.classList.remove("show"), 5000);
+  }
 
-            $$(".country-section").forEach((section) => {
-                const countryMatch = section.dataset.country.includes(query);
-                let anyCity = false;
+  function countryFlag(code) {
+    if (!/^[a-z]{2}$/i.test(code || "")) return "◎";
+    return String.fromCodePoint(...code.toUpperCase().split("").map((letter) => 127397 + letter.charCodeAt(0)));
+  }
 
-                section.querySelectorAll(".city-btn").forEach((btn) => {
-                    const cityMatch = btn.dataset.city.includes(query);
-                    const hostnameMatch = btn.dataset.hostname.toLowerCase().includes(query);
-                    const visible = countryMatch || cityMatch || hostnameMatch || !query;
-                    btn.classList.toggle("hidden", !visible);
-                    if (visible) anyCity = true;
-                });
-
-                section.classList.toggle("hidden", !anyCity);
-                if (query && anyCity) section.open = true;
-            });
-        });
+  $("#search").addEventListener("input", renderRelays);
+  $("#favorite-filter").addEventListener("click", () => {
+    onlyFavorites = true;
+    $("#favorite-filter").classList.add("active");
+    $("#favorite-filter").setAttribute("aria-pressed", "true");
+    $("#all-filter").classList.remove("active");
+    $("#all-filter").setAttribute("aria-pressed", "false");
+    renderRelays();
+  });
+  $("#all-filter").addEventListener("click", () => {
+    onlyFavorites = false;
+    $("#favorite-filter").classList.remove("active");
+    $("#favorite-filter").setAttribute("aria-pressed", "false");
+    $("#all-filter").classList.add("active");
+    $("#all-filter").setAttribute("aria-pressed", "true");
+    renderRelays();
+  });
+  $("#relay-list").addEventListener("toggle", (event) => {
+    if (!event.target.matches(".country-section")) return;
+    if (event.target.open) expandedCountries.add(event.target.dataset.country);
+    else expandedCountries.delete(event.target.dataset.country);
+  }, true);
+  $("#confirm-cancel").addEventListener("click", () => $("#confirm").close("cancel"));
+  $("#confirm-switch").addEventListener("click", () => $("#confirm").close("switch"));
+  $("#confirm").addEventListener("click", (event) => {
+    if (event.target !== event.currentTarget) return;
+    const box = event.currentTarget.getBoundingClientRect();
+    const inside = event.clientX >= box.left && event.clientX <= box.right &&
+      event.clientY >= box.top && event.clientY <= box.bottom;
+    if (!inside) event.currentTarget.close("cancel");
+  });
+  document.addEventListener("keydown", (event) => {
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+      event.preventDefault();
+      $("#search").focus();
     }
+  });
 
-    // Country code -> flag emoji
-    function countryFlag(code) {
-        if (!code || code.length !== 2) return "";
-        const offset = 0x1f1e6;
-        const a = code.toUpperCase().charCodeAt(0) - 65 + offset;
-        const b = code.toUpperCase().charCodeAt(1) - 65 + offset;
-        return String.fromCodePoint(a, b);
-    }
-
-    function showOverlay(text) {
-        $("#overlay-text").textContent = text;
-        $("#overlay").classList.remove("hidden");
-    }
-
-    function hideOverlay() {
-        $("#overlay").classList.add("hidden");
-    }
-
-    // Init
-    async function init() {
-        setupSearch();
-        await Promise.all([loadStatus(), loadRelays()]);
-    }
-
-    if (document.readyState === "loading") {
-        document.addEventListener("DOMContentLoaded", init);
-    } else {
-        init();
-    }
+  Promise.all([loadStatus(), loadRelays()]);
+  setInterval(loadStatus, 30000);
 })();

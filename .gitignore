@@ -1,0 +1,6 @@
+/secrets/
+*.conf
+!supervisord.conf
+.env
+/mullgate
+/mullvad-switcher

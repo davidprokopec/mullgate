@@ -1,13 +1,12 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
-	"fmt"
 	"log"
 	"net/http"
-	"os/exec"
-	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -17,14 +16,28 @@ type Handlers struct {
 	containerMode bool
 	routingScript string
 	switchMu      sync.Mutex
+
+	cfg            tunnelConfig
+	run            runFunc
+	now            func() time.Time
+	sleep          func(context.Context, time.Duration) bool
+	exitMu         sync.Mutex
+	exit           exitState
+	exitRefreshing atomic.Bool
 }
 
+// NewHandlers keeps its original signature. Peer switches are applied live with
+// `wg set`, so containerMode and routingScript no longer drive interface restarts.
 func NewHandlers(cache *RelayCache, confPath string, containerMode bool, routingScript string) *Handlers {
 	return &Handlers{
 		cache:         cache,
 		confPath:      confPath,
 		containerMode: containerMode,
 		routingScript: routingScript,
+		cfg:           defaultTunnelConfig(),
+		run:           execRun,
+		now:           time.Now,
+		sleep:         sleepCtx,
 	}
 }
 
@@ -35,29 +48,35 @@ type StatusResponse struct {
 	Country     string `json:"country"`
 	CountryCode string `json:"country_code"`
 	Connected   bool   `json:"connected"`
+	PublicIP    string `json:"public_ip"`
+	RxBytes     uint64 `json:"rx_bytes"`
+	TxBytes     uint64 `json:"tx_bytes"`
 }
 
 func (h *Handlers) HandleStatus(w http.ResponseWriter, r *http.Request) {
-	pubKey, err := ParsePeerPublicKey(h.confPath)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{
-			"error": "cannot read wg config: " + err.Error(),
-		})
-		return
-	}
+	peers, dumpErr := h.wgDump(r.Context())
 
-	// Ensure relay cache is loaded so we can look up the pubkey
-	if _, err := h.cache.GetRelays(); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{
-			"error": "cannot fetch relays: " + err.Error(),
-		})
-		return
+	var pubKey string
+	if dumpErr == nil && len(peers) > 0 {
+		pubKey = peers[0].PublicKey
+	} else {
+		if dumpErr != nil {
+			log.Printf("Status: reading tunnel state: %v", dumpErr)
+		}
+		k, err := ParsePeerPublicKey(h.confPath)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{
+				"error": "cannot read tunnel state or wg config",
+			})
+			return
+		}
+		pubKey = k
 	}
-
-	hostname, found := h.cache.LookupPubKey(pubKey)
 
 	resp := StatusResponse{}
-	if found {
+	if _, err := h.cache.GetRelays(); err != nil {
+		resp.Hostname = "unknown (relay list unavailable)"
+	} else if hostname, found := h.cache.LookupPubKey(pubKey); found {
 		resp.Hostname = hostname
 		if ci, ok := h.cache.GetCityInfo(hostname); ok {
 			resp.City = ci.CityName
@@ -68,7 +87,22 @@ func (h *Handlers) HandleStatus(w http.ResponseWriter, r *http.Request) {
 		resp.Hostname = "unknown (key not in relay list)"
 	}
 
-	resp.Connected = checkWgHandshake()
+	if dumpErr == nil {
+		for _, p := range peers {
+			if p.PublicKey == pubKey {
+				resp.Connected = h.handshakeFresh(p)
+			}
+		}
+		resp.RxBytes, resp.TxBytes = h.interfaceCounters(peers)
+
+		e := h.getExit()
+		if e.PeerKey == pubKey && e.Verified {
+			resp.PublicIP = e.IP
+		}
+		if e.PeerKey != pubKey || h.now().Sub(e.CheckedAt) >= h.cfg.exitTTL {
+			h.refreshExitAsync(pubKey)
+		}
+	}
 
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -95,6 +129,7 @@ type SwitchResponse struct {
 	Hostname   string `json:"hostname"`
 	City       string `json:"city"`
 	Country    string `json:"country"`
+	PublicIP   string `json:"public_ip,omitempty"`
 	RolledBack bool   `json:"rolled_back,omitempty"`
 	Error      string `json:"error,omitempty"`
 }
@@ -115,9 +150,11 @@ func (h *Handlers) HandleSwitch(w http.ResponseWriter, r *http.Request) {
 	defer h.switchMu.Unlock()
 
 	var req SwitchRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{
-			"error": "invalid JSON: " + err.Error(),
+			"error": "invalid JSON body",
 		})
 		return
 	}
@@ -131,7 +168,7 @@ func (h *Handlers) HandleSwitch(w http.ResponseWriter, r *http.Request) {
 
 	// Ensure cache is loaded
 	if _, err := h.cache.GetRelays(); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
 			"error": "cannot fetch relays: " + err.Error(),
 		})
 		return
@@ -140,112 +177,40 @@ func (h *Handlers) HandleSwitch(w http.ResponseWriter, r *http.Request) {
 	relay, found := h.cache.LookupHostname(req.Hostname)
 	if !found {
 		writeJSON(w, http.StatusBadRequest, map[string]string{
-			"error": "unknown relay hostname: " + req.Hostname,
+			"error": "unknown or inactive relay hostname",
 		})
 		return
 	}
 
-	ci, _ := h.cache.GetCityInfo(req.Hostname)
-	endpoint := fmt.Sprintf("%s:%d", relay.IPv4Addr, relay.Port)
+	ci, _ := h.cache.GetCityInfo(relay.Hostname)
+	log.Printf("Switching to %s (%s, %s) endpoint=%s", relay.Hostname, ci.CityName, ci.CountryName, relay.Endpoint())
 
-	log.Printf("Switching to %s (%s, %s) endpoint=%s", relay.Hostname, ci.CityName, ci.CountryName, endpoint)
+	// Finish (or roll back) even if the client disconnects mid-switch.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 90*time.Second)
+	defer cancel()
 
-	// Rewrite config
-	backup, err := RewritePeer(h.confPath, relay.PublicKey, endpoint)
+	out, err := h.switchTo(ctx, relay)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, SwitchResponse{
-			Error: "failed to rewrite config: " + err.Error(),
+		log.Printf("Switch to %s failed (rolled back: %v): %v", relay.Hostname, out.RolledBack, err)
+		writeJSON(w, http.StatusBadGateway, SwitchResponse{
+			Hostname:   relay.Hostname,
+			City:       ci.CityName,
+			Country:    ci.CountryName,
+			Error:      "switch failed: " + err.Error(),
+			RolledBack: out.RolledBack,
 		})
 		return
 	}
 
-	// Restart WireGuard
-	if err := h.restartWireGuard(); err != nil {
-		log.Printf("wg-quick restart failed, rolling back: %v", err)
-		h.rollback(backup)
-		writeJSON(w, http.StatusInternalServerError, SwitchResponse{
-			Error:      "wg-quick restart failed: " + err.Error(),
-			RolledBack: true,
-		})
-		return
-	}
-
-	// Restart routing
-	if err := h.restartRouting(); err != nil {
-		log.Printf("routing restart failed, rolling back: %v", err)
-		h.rollback(backup)
-		writeJSON(w, http.StatusInternalServerError, SwitchResponse{
-			Error:      "routing restart failed: " + err.Error(),
-			RolledBack: true,
-		})
-		return
-	}
-
-	log.Printf("Successfully switched to %s", relay.Hostname)
+	log.Printf("Successfully switched to %s (exit IP %s)", relay.Hostname, out.Check.IP)
 
 	writeJSON(w, http.StatusOK, SwitchResponse{
 		Success:  true,
 		Hostname: relay.Hostname,
 		City:     ci.CityName,
 		Country:  ci.CountryName,
+		PublicIP: out.Check.IP,
 	})
-}
-
-func (h *Handlers) restartWireGuard() error {
-	if h.containerMode {
-		return runCmd("bash", "-c", "wg-quick down wg0; wg-quick up wg0")
-	}
-	return runCmd("systemctl", "restart", "wg-quick@wg0")
-}
-
-func (h *Handlers) restartRouting() error {
-	if h.containerMode {
-		return runCmd("bash", h.routingScript)
-	}
-	return runCmd("systemctl", "restart", "mullvad-exit-node")
-}
-
-func (h *Handlers) rollback(backup []byte) {
-	if err := RestoreConfig(h.confPath, backup); err != nil {
-		log.Printf("CRITICAL: rollback config restore failed: %v", err)
-		return
-	}
-	if err := h.restartWireGuard(); err != nil {
-		log.Printf("CRITICAL: rollback wg-quick restart failed: %v", err)
-	}
-	if err := h.restartRouting(); err != nil {
-		log.Printf("CRITICAL: rollback routing restart failed: %v", err)
-	}
-}
-
-func checkWgHandshake() bool {
-	out, err := exec.Command("wg", "show", "wg0", "latest-handshakes").Output()
-	if err != nil {
-		return false
-	}
-	// Format: "<pubkey>\t<unix_timestamp>\n"
-	for _, line := range strings.Split(string(out), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) >= 2 && fields[1] != "0" {
-			// Parse timestamp, consider connected if handshake within 3 minutes
-			var ts int64
-			fmt.Sscanf(fields[1], "%d", &ts)
-			if ts > 0 {
-				age := time.Since(time.Unix(ts, 0))
-				return age < 3*time.Minute
-			}
-		}
-	}
-	return false
-}
-
-func runCmd(name string, args ...string) error {
-	cmd := exec.Command(name, args...)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("%s %v: %v\noutput: %s", name, args, err, string(output))
-	}
-	return nil
 }
 
 func writeJSON(w http.ResponseWriter, status int, data any) {

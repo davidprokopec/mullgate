@@ -1,39 +1,61 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <meta name="apple-mobile-web-app-capable" content="yes">
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-    <title>Mullvad Switcher</title>
-    <link rel="stylesheet" href="/static/style.css">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111">
+  <title>Mullgate — Exit route</title>
+  <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-    <div id="app">
-        <div id="status-card" class="card">
-            <div class="status-header">
-                <span id="status-dot" class="dot"></span>
-                <span id="status-label">Loading...</span>
-            </div>
-            <div id="status-city" class="status-city">--</div>
-            <div id="status-country" class="status-country">--</div>
-            <div id="status-hostname" class="status-hostname">--</div>
-        </div>
+  <main id="app">
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="Mullgate home"><span aria-hidden="true">m</span>ullgate</a>
+      <span class="top-note">EXIT ROUTE</span>
+    </header>
 
-        <div id="search-wrap" class="search-wrap">
-            <input type="text" id="search" placeholder="Search countries or cities..." autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
-        </div>
+    <section class="connection" aria-labelledby="connection-title" aria-live="polite">
+      <div class="connection-line">
+        <span id="status-dot" class="dot"></span>
+        <h1 id="connection-title">Checking connection</h1>
+      </div>
+      <p class="location"><span id="status-city">—</span><span id="status-country"></span></p>
+      <p class="connection-meta"><span id="public-ip">IP unavailable</span><span id="status-hostname">—</span></p>
+      <p class="traffic"><span>↓ <b id="rx-total">—</b></span><span>↑ <b id="tx-total">—</b></span></p>
+    </section>
 
-        <div id="relay-list"></div>
+    <section class="directory" aria-labelledby="directory-title">
+      <div class="directory-heading">
+        <h2 id="directory-title">Locations</h2>
+        <span id="route-count" class="route-count"></span>
+      </div>
+      <label class="search-wrap">
+        <span aria-hidden="true">⌕</span>
+        <input type="search" id="search" placeholder="Search countries, cities, servers" autocomplete="off">
+        <kbd>⌘ K</kbd>
+      </label>
+      <div class="filter-row">
+        <button id="all-filter" class="filter active" type="button" aria-pressed="true">All</button>
+        <button id="favorite-filter" class="filter" type="button" aria-pressed="false">Favorites <span id="favorite-count">0</span></button>
+      </div>
+      <div id="relay-list" aria-live="polite"></div>
+      <p id="empty-state" class="empty-state" hidden>No locations found.</p>
+    </section>
+    <footer>Shared Tailscale exit node</footer>
+  </main>
+
+  <div id="notice" class="notice" role="status" aria-live="polite"></div>
+  <dialog id="confirm" class="confirm" aria-labelledby="confirm-title" aria-describedby="confirm-text">
+    <h2 id="confirm-title">Switch location?</h2>
+    <p id="confirm-text">Traffic for everyone using this exit node may briefly pause.</p>
+    <div class="confirm-actions">
+      <button id="confirm-cancel" type="button">Cancel</button>
+      <button id="confirm-switch" type="button" class="primary">Switch</button>
     </div>
-
-    <div id="overlay" class="overlay hidden">
-        <div class="overlay-content">
-            <div class="spinner"></div>
-            <div id="overlay-text">Switching...</div>
-        </div>
-    </div>
-
-    <script src="/static/app.js"></script>
+  </dialog>
+  <div id="overlay" class="overlay hidden" role="status" aria-live="assertive">
+    <div class="overlay-box"><span class="spinner" aria-hidden="true"></span><span id="overlay-text">Switching route…</span></div>
+  </div>
+  <script src="/static/app.js"></script>
 </body>
 </html>
