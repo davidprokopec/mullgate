@@ -126,7 +126,7 @@ reset; v6_disabled 1
 ROUTING_SCRIPT="$BIN/routing-wrap" "$ROOT/entrypoint.sh" >/dev/null 2>&1; rc=$?
 check "entrypoint exits 0" '[ $rc = 0 ]'
 check "config seeded from secret" 'cmp -s "$WG_SECRET" "$WG_CONF"'
-check "config mode 600" '[ "$(stat -f %Lp "$WG_CONF" 2>/dev/null || stat -c %a "$WG_CONF")" = 600 ]'
+check "config mode 600" '[ "$(stat -c %a "$WG_CONF" 2>/dev/null || stat -f %Lp "$WG_CONF")" = 600 ]'
 g=$(line_of "routing.sh --guard-only"); w=$(line_of "wg-quick up"); r=$(grep -nx "routing.sh " "$LOG" | cut -d: -f1); s=$(line_of "supervisord")
 check "guard < wg-quick up < routing < supervisord" '[ -n "$g" ] && [ -n "$r" ] && [ "$g" -lt "$w" ] && [ "$w" -lt "$r" ] && [ "$r" -lt "$s" ]'
 SAN="$MULLGATE_RUN_DIR/wg0.conf"
