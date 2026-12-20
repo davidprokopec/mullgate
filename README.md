@@ -64,9 +64,14 @@ OIDC is handled by the proxy, not by Mullgate.
 
 ## Development
 
+With [just](https://github.com/casey/just), `just check` runs the tests and
+linters, and `just` lists the other recipes (`build`, `up`, `logs`, …).
+Without it:
+
 ```sh
 go test -race ./...
 go vet ./...
+shellcheck -s bash entrypoint.sh routing.sh tailscale-up.sh tests/net_test.sh
 node --check static/app.js
 bash tests/net_test.sh
 docker compose config -q
