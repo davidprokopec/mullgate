@@ -6,11 +6,11 @@ ARG TARGETOS TARGETARCH TARGETVARIANT
 
 WORKDIR /src
 COPY go.mod ./
-COPY *.go ./
-COPY static/ static/
+COPY cmd/ cmd/
+COPY web/ web/
 
 RUN GOARM="${TARGETVARIANT#v}" CGO_ENABLED=0 GOOS="$TARGETOS" GOARCH="$TARGETARCH" \
-    go build -trimpath -ldflags="-s -w" -o /mullvad-switcher .
+    go build -trimpath -ldflags="-s -w" -o /mullgate ./cmd/mullgate
 
 FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 
@@ -49,14 +49,14 @@ RUN set -eu; \
 
 WORKDIR /app
 
-COPY --from=builder /mullvad-switcher /app/mullvad-switcher
-COPY entrypoint.sh /app/entrypoint.sh
-COPY routing.sh /app/routing.sh
-COPY tailscale-up.sh /app/tailscale-up.sh
-COPY supervisord.conf /etc/supervisord.conf
+COPY --from=builder /mullgate /app/mullgate
+COPY docker/entrypoint.sh /app/entrypoint.sh
+COPY docker/routing.sh /app/routing.sh
+COPY docker/tailscale-up.sh /app/tailscale-up.sh
+COPY docker/supervisord.conf /etc/supervisord.conf
 COPY LICENSE /usr/share/licenses/mullgate/LICENSE
 
-RUN chmod +x /app/entrypoint.sh /app/routing.sh /app/tailscale-up.sh /app/mullvad-switcher
+RUN chmod +x /app/entrypoint.sh /app/routing.sh /app/tailscale-up.sh /app/mullgate
 
 # Needs NET_ADMIN and /dev/net/tun only; the host kernel must provide WireGuard (no SYS_MODULE).
 ENTRYPOINT ["/app/entrypoint.sh"]

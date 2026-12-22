@@ -40,7 +40,7 @@ stub tailscale 'if [ "$1 $2" = "debug prefs" ]; then printf "{\n\t\"WantRunning\
 echo "tailscale $*" >>"$LOG"
 for a in "$@"; do case "$a" in --auth-key=file:*) echo "keyfile-content $(cat "${a#--auth-key=file:}")" >>"$LOG" ;; esac; done'
 # Wrapper records each routing.sh invocation in order, then runs the real script.
-stub routing-wrap "echo \"routing.sh \$*\" >>\"\$LOG\"; exec \"$ROOT/routing.sh\" \"\$@\""
+stub routing-wrap "echo \"routing.sh \$*\" >>\"\$LOG\"; exec \"$ROOT/docker/routing.sh\" \"\$@\""
 
 export PATH="$BIN:$PATH" LOG
 export RESOLV_CONF="$TMP/resolv.conf" PROC_SYS="$TMP/proc"
@@ -64,7 +64,7 @@ v6_disabled() { echo "$1" >"$PROC_SYS/net/ipv6/conf/all/disable_ipv6"; }
 
 echo "# guard-only, before wg0 exists"
 reset; v6_disabled 1; mkdir -p "$TMP/etc"; cp "$WG_SECRET" "$WG_CONF"
-STUB_WG_UP=0 "$ROOT/routing.sh" --guard-only >/dev/null 2>&1; rc=$?
+STUB_WG_UP=0 "$ROOT/docker/routing.sh" --guard-only >/dev/null 2>&1; rc=$?
 check "guard-only exits 0 with wg0 absent" '[ $rc = 0 ]'
 check "FORWARD policy DROP" 'has "  v4| :FORWARD DROP [0:0]"'
 check "no tailscale0->wg0 accept in guard" '! grep -q "v4| -A MULLGATE-FWD -i tailscale0 -o wg0 -j ACCEPT" "$LOG"'
@@ -83,7 +83,7 @@ check "resolver set to config DNS" 'grep -qx "nameserver 10.64.0.7" "$RESOLV_CON
 
 echo "# full routing, IPv6 disabled in namespace"
 reset; v6_disabled 1; mkdir -p "$TMP/etc"; cp "$WG_SECRET" "$WG_CONF"
-"$ROOT/routing.sh" >/dev/null 2>&1; rc=$?
+"$ROOT/docker/routing.sh" >/dev/null 2>&1; rc=$?
 check "full exits 0" '[ $rc = 0 ]'
 check "IPv4 forward tailscale0->wg0" 'has "  v4| -A MULLGATE-FWD -i tailscale0 -o wg0 -j ACCEPT"'
 check "IPv4 NAT on wg0" 'has "  v4| -A MULLGATE-NAT -o wg0 -j MASQUERADE"'
@@ -95,12 +95,12 @@ check "no ip6tables used when unusable+disabled" '! has "ip6tables-restore"'
 
 echo "# full routing, IPv6 enabled but ip6tables unusable -> fatal"
 reset; v6_disabled 0; mkdir -p "$TMP/etc"; cp "$WG_SECRET" "$WG_CONF"
-"$ROOT/routing.sh" >/dev/null 2>&1; rc=$?
+"$ROOT/docker/routing.sh" >/dev/null 2>&1; rc=$?
 check "fails closed" '[ $rc != 0 ]'
 
 echo "# full routing, IPv6 enabled, ip6tables ok, no v6 on wg0 -> denied"
 reset; v6_disabled 0; mkdir -p "$TMP/etc"; cp "$WG_SECRET" "$WG_CONF"
-STUB_IP6T=1 "$ROOT/routing.sh" >/dev/null 2>&1; rc=$?
+STUB_IP6T=1 "$ROOT/docker/routing.sh" >/dev/null 2>&1; rc=$?
 check "exits 0" '[ $rc = 0 ]'
 check "v6 FORWARD DROP" 'has "  v6| :FORWARD DROP [0:0]"'
 check "v6 forward rejected" 'has "  v6| -A MULLGATE-FWD -i tailscale0 -j REJECT --reject-with icmp6-adm-prohibited"'
@@ -109,21 +109,21 @@ check "no v6 accept/NAT" '! grep -q "v6| -A MULLGATE-FWD -i tailscale0 -o wg0 -j
 
 echo "# full routing, IPv6 supported"
 reset; v6_disabled 0; mkdir -p "$TMP/etc"; cp "$WG_SECRET" "$WG_CONF"
-STUB_IP6T=1 STUB_V6_ADDR=1 "$ROOT/routing.sh" >/dev/null 2>&1; rc=$?
+STUB_IP6T=1 STUB_V6_ADDR=1 "$ROOT/docker/routing.sh" >/dev/null 2>&1; rc=$?
 check "exits 0" '[ $rc = 0 ]'
 check "v6 forward + NAT" 'has "  v6| -A MULLGATE-FWD -i tailscale0 -o wg0 -j ACCEPT" && has "  v6| -A MULLGATE-NAT -o wg0 -j MASQUERADE"'
 check "v6 route + rule" 'has "ip -6 route replace default dev wg0 table 100" && has "ip -6 rule add fwmark 0x1 lookup 100 priority 5300"'
-STUB_IP6T=1 STUB_V6_ADDR=1 MULLGATE_IPV6=off "$ROOT/routing.sh" >/dev/null 2>&1
+STUB_IP6T=1 STUB_V6_ADDR=1 MULLGATE_IPV6=off "$ROOT/docker/routing.sh" >/dev/null 2>&1
 check "MULLGATE_IPV6=off forces deny" 'tail -n 60 "$LOG" | grep -q "v6| -A MULLGATE-MFWD -i tailscale0 -j DROP"'
 
 echo "# full routing without wg0 -> fatal after guard"
 reset; v6_disabled 1; mkdir -p "$TMP/etc"; cp "$WG_SECRET" "$WG_CONF"
-STUB_WG_UP=0 "$ROOT/routing.sh" >/dev/null 2>&1; rc=$?
+STUB_WG_UP=0 "$ROOT/docker/routing.sh" >/dev/null 2>&1; rc=$?
 check "fails" '[ $rc != 0 ] && has ":FORWARD DROP"'
 
 echo "# entrypoint ordering and config seeding"
 reset; v6_disabled 1
-ROUTING_SCRIPT="$BIN/routing-wrap" "$ROOT/entrypoint.sh" >/dev/null 2>&1; rc=$?
+ROUTING_SCRIPT="$BIN/routing-wrap" "$ROOT/docker/entrypoint.sh" >/dev/null 2>&1; rc=$?
 check "entrypoint exits 0" '[ $rc = 0 ]'
 check "config seeded from secret" 'cmp -s "$WG_SECRET" "$WG_CONF"'
 check "config mode 600" '[ "$(stat -c %a "$WG_CONF" 2>/dev/null || stat -f %Lp "$WG_CONF")" = 600 ]'
@@ -134,10 +134,10 @@ check "sanitised: no DNS, Table=off only" '! grep -q "^DNS" "$SAN" && [ "$(grep 
 check "sanitised: v6 address dropped when disabled" 'grep -qx "Address = 10.66.1.2/32" "$SAN"'
 check "persistent config untouched" 'grep -q "^DNS = 10.64.0.7" "$WG_CONF"'
 reset; v6_disabled 0
-ROUTING_SCRIPT="$BIN/routing-wrap" STUB_IP6T=1 "$ROOT/entrypoint.sh" >/dev/null 2>&1
+ROUTING_SCRIPT="$BIN/routing-wrap" STUB_IP6T=1 "$ROOT/docker/entrypoint.sh" >/dev/null 2>&1
 check "sanitised: v6 address kept when enabled" 'grep -q "^Address = 10.66.1.2/32,fc00:bbbb:bbbb:bb01::1/128" "$SAN"'
 reset; rm -f "$WG_CONF"; mv "$WG_SECRET" "$WG_SECRET.bak"
-ROUTING_SCRIPT="$BIN/routing-wrap" "$ROOT/entrypoint.sh" >/dev/null 2>&1; rc=$?
+ROUTING_SCRIPT="$BIN/routing-wrap" "$ROOT/docker/entrypoint.sh" >/dev/null 2>&1; rc=$?
 mv "$WG_SECRET.bak" "$WG_SECRET"
 check "missing config fails before guard/supervisord" '[ $rc != 0 ] && ! has "supervisord"'
 
@@ -147,22 +147,22 @@ python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' 
 export TS_SOCKET="$SOCK"
 echo "tskey-file-123" >"$TMP/authkey"
 reset
-TS_AUTHKEY_FILE="$TMP/authkey" TS_AUTHKEY=ignored TS_HOSTNAME=mg "$ROOT/tailscale-up.sh" >/dev/null 2>&1; rc=$?
+TS_AUTHKEY_FILE="$TMP/authkey" TS_AUTHKEY=ignored TS_HOSTNAME=mg "$ROOT/docker/tailscale-up.sh" >/dev/null 2>&1; rc=$?
 check "exits 0" '[ $rc = 0 ]'
 check "netfilter off, accept-dns off, reset, exit node" 'has "--reset --advertise-exit-node --netfilter-mode=off --accept-dns=false"'
 check "TS_AUTHKEY_FILE passed as file:" 'has "--auth-key=file:$TMP/authkey" && has "keyfile-content tskey-file-123"'
 check "key not on argv" '! grep "^tailscale " "$LOG" | grep -q "tskey-"'
 reset
-TS_AUTHKEY="tskey-env-456" "$ROOT/tailscale-up.sh" >/dev/null 2>&1
+TS_AUTHKEY="tskey-env-456" "$ROOT/docker/tailscale-up.sh" >/dev/null 2>&1
 check "TS_AUTHKEY via temp file, not argv" 'has "keyfile-content tskey-env-456" && ! grep "^tailscale " "$LOG" | grep -q "tskey-"'
 check "temp key file removed" '[ ! -e "$MULLGATE_RUN_DIR/ts-authkey" ]'
 reset
-"$ROOT/tailscale-up.sh" >/dev/null 2>&1; rc=$?
+"$ROOT/docker/tailscale-up.sh" >/dev/null 2>&1; rc=$?
 check "no auth key is optional" '[ $rc = 0 ] && ! has "--auth-key"'
 reset
-STUB_NF=2 "$ROOT/tailscale-up.sh" >/dev/null 2>&1; rc=$?
+STUB_NF=2 "$ROOT/docker/tailscale-up.sh" >/dev/null 2>&1; rc=$?
 check "persisted NetfilterMode on -> fails" '[ $rc != 0 ]'
-TS_AUTHKEY_FILE="$TMP/missing" "$ROOT/tailscale-up.sh" >/dev/null 2>&1; rc=$?
+TS_AUTHKEY_FILE="$TMP/missing" "$ROOT/docker/tailscale-up.sh" >/dev/null 2>&1; rc=$?
 check "unreadable TS_AUTHKEY_FILE fails" '[ $rc != 0 ]'
 
 echo

@@ -1,10 +1,9 @@
 **
 !go.mod
-!*.go
-!static/
-!static/**
-!entrypoint.sh
-!routing.sh
-!tailscale-up.sh
-!supervisord.conf
+!cmd/
+!cmd/**
+!web/
+!web/**
+!docker/
+!docker/**
 !LICENSE

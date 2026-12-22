@@ -16,8 +16,8 @@ test:
 # Static analysis for Go, shell and the dashboard script
 lint:
     go vet ./...
-    shellcheck -s bash entrypoint.sh routing.sh tailscale-up.sh tests/net_test.sh
-    node --check static/app.js
+    shellcheck -s bash docker/*.sh tests/net_test.sh
+    node --check web/static/app.js
 
 # Build the image for the host architecture
 build:

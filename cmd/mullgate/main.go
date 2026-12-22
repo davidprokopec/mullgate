@@ -2,7 +2,6 @@ package main
 
 import (
 	"crypto/subtle"
-	"embed"
 	"errors"
 	"flag"
 	"io/fs"
@@ -12,10 +11,9 @@ import (
 	"os"
 	"strings"
 	"time"
-)
 
-//go:embed static
-var staticFiles embed.FS
+	"github.com/davidprokopec/mullgate/web"
+)
 
 func main() {
 	listenAddr := flag.String("listen", "127.0.0.1:8080", "address to listen on")
@@ -41,7 +39,7 @@ func main() {
 	}()
 
 	// Serve embedded static files
-	staticFS, err := fs.Sub(staticFiles, "static")
+	staticFS, err := fs.Sub(web.Files, "static")
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -56,7 +54,7 @@ func main() {
 			http.NotFound(w, r)
 			return
 		}
-		data, err := staticFiles.ReadFile("static/index.html")
+		data, err := web.Files.ReadFile("static/index.html")
 		if err != nil {
 			http.Error(w, "internal error", 500)
 			return

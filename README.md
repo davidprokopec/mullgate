@@ -64,6 +64,13 @@ OIDC is handled by the proxy, not by Mullgate.
 
 ## Development
 
+| Path | Contents |
+| --- | --- |
+| `cmd/mullgate/` | Dashboard server, relay switching and health monitor (Go) |
+| `web/static/` | Dashboard page, embedded into the binary |
+| `docker/` | Container entrypoint, routing and firewall rules, Tailscale startup |
+| `tests/` | Tests for the `docker/` scripts, run against stubbed tools |
+
 With [just](https://github.com/casey/just), `just check` runs the tests and
 linters, and `just` lists the other recipes (`build`, `up`, `logs`, …).
 Without it:
@@ -71,8 +78,8 @@ Without it:
 ```sh
 go test -race ./...
 go vet ./...
-shellcheck -s bash entrypoint.sh routing.sh tailscale-up.sh tests/net_test.sh
-node --check static/app.js
+shellcheck -s bash docker/*.sh tests/net_test.sh
+node --check web/static/app.js
 bash tests/net_test.sh
 docker compose config -q
 ```

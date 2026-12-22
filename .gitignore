@@ -1,6 +1,5 @@
 /secrets/
 *.conf
-!supervisord.conf
+!docker/supervisord.conf
 .env
 /mullgate
-/mullvad-switcher
